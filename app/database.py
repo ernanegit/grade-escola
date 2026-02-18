@@ -1,10 +1,9 @@
-
-# ═══════════════════════════════════════════════════════════
-# database.py — Conexão com PostgreSQL
-# ═══════════════════════════════════════════════════════════
+import os
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
-import os
+from dotenv import load_dotenv
+
+load_dotenv()
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
@@ -13,19 +12,20 @@ DATABASE_URL = os.getenv(
 
 engine = create_engine(
     DATABASE_URL,
-    pool_pre_ping=True,       # verifica conexão antes de usar
+    pool_pre_ping=True,
     pool_size=5,
     max_overflow=10,
-    echo=False                # True para ver SQL no terminal
+    echo=False,
 )
 
 SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
 
+
 class Base(DeclarativeBase):
     pass
 
+
 def get_db():
-    """Gerador de sessão — usar com 'with' ou como dependência FastAPI."""
     db = SessionLocal()
     try:
         yield db

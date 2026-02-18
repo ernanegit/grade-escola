@@ -1,14 +1,15 @@
-# ═══════════════════════════════════════════════════════════
-# models.py — Modelos ORM (espelham exatamente o schema)
-# ═══════════════════════════════════════════════════════════
 from sqlalchemy import (
-    Column, Integer, String, Text, Boolean, Numeric,
-    DateTime, Time, ForeignKey, UniqueConstraint, func
+    Column, Integer, String, Text, Boolean,
+    Numeric, DateTime, Time, ForeignKey,
+    UniqueConstraint, func,
 )
 from sqlalchemy.orm import relationship
+from app.database import Base
+
 
 class Escola(Base):
     __tablename__ = "escola"
+
     id            = Column(Integer, primary_key=True, autoincrement=True)
     nome          = Column(String(200), nullable=False)
     cnpj          = Column(String(18), unique=True)
@@ -17,11 +18,12 @@ class Escola(Base):
     criado_em     = Column(DateTime, default=func.now())
     atualizado_em = Column(DateTime, default=func.now(), onupdate=func.now())
 
-    turmas        = relationship("Turma",       back_populates="escola", cascade="all, delete")
-    professores   = relationship("Professor",   back_populates="escola", cascade="all, delete")
-    disciplinas   = relationship("Disciplina",  back_populates="escola", cascade="all, delete")
-    configs       = relationship("ConfigGrid",  back_populates="escola", cascade="all, delete")
-    restricoes    = relationship("RestricaoHorario", back_populates="escola", cascade="all, delete")
+    turmas      = relationship("Turma",      back_populates="escola", cascade="all, delete")
+    professores = relationship("Professor",  back_populates="escola", cascade="all, delete")
+    disciplinas = relationship("Disciplina", back_populates="escola", cascade="all, delete")
+    configs     = relationship("ConfigGrid", back_populates="escola", cascade="all, delete")
+    restricoes  = relationship("RestricaoHorario", back_populates="escola", cascade="all, delete")
+    lotacoes    = relationship("Lotacao",    back_populates="escola", cascade="all, delete")
 
 
 class Turma(Base):
@@ -29,6 +31,7 @@ class Turma(Base):
     __table_args__ = (
         UniqueConstraint("escola_id", "ano_serie", "complemento", "turno", name="uq_turma"),
     )
+
     id          = Column(Integer, primary_key=True, autoincrement=True)
     escola_id   = Column(Integer, ForeignKey("escola.id", ondelete="CASCADE"), nullable=False)
     ano_serie   = Column(Integer, nullable=False)
@@ -46,6 +49,7 @@ class Disciplina(Base):
     __table_args__ = (
         UniqueConstraint("escola_id", "codigo", name="uq_disc_codigo"),
     )
+
     id        = Column(Integer, primary_key=True, autoincrement=True)
     escola_id = Column(Integer, ForeignKey("escola.id", ondelete="CASCADE"), nullable=False)
     nome      = Column(String(100), nullable=False)
@@ -59,6 +63,7 @@ class Disciplina(Base):
 
 class Professor(Base):
     __tablename__ = "professor"
+
     id            = Column(Integer, primary_key=True, autoincrement=True)
     escola_id     = Column(Integer, ForeignKey("escola.id", ondelete="CASCADE"), nullable=False)
     nome          = Column(String(200), nullable=False)
@@ -70,10 +75,13 @@ class Professor(Base):
     ativo         = Column(Boolean, default=True)
     criado_em     = Column(DateTime, default=func.now())
 
-    escola          = relationship("Escola",    back_populates="professores")
-    lotacoes        = relationship("Lotacao",   back_populates="professor")
-    disponibilidade = relationship("DisponibilidadeProfessor", back_populates="professor",
-                                   cascade="all, delete")
+    escola          = relationship("Escola",   back_populates="professores")
+    lotacoes        = relationship("Lotacao",  back_populates="professor")
+    disponibilidade = relationship(
+        "DisponibilidadeProfessor",
+        back_populates="professor",
+        cascade="all, delete",
+    )
 
 
 class DisponibilidadeProfessor(Base):
@@ -81,10 +89,11 @@ class DisponibilidadeProfessor(Base):
     __table_args__ = (
         UniqueConstraint("professor_id", "dia_semana", "tempo_ordem", name="uq_disp"),
     )
+
     id           = Column(Integer, primary_key=True, autoincrement=True)
     professor_id = Column(Integer, ForeignKey("professor.id", ondelete="CASCADE"), nullable=False)
-    dia_semana   = Column(Integer, nullable=False)   # 0=Seg..4=Sex
-    tempo_ordem  = Column(Integer, nullable=False)   # 0=1º tempo...
+    dia_semana   = Column(Integer, nullable=False)
+    tempo_ordem  = Column(Integer, nullable=False)
     disponivel   = Column(Boolean, default=True)
 
     professor = relationship("Professor", back_populates="disponibilidade")
@@ -93,23 +102,26 @@ class DisponibilidadeProfessor(Base):
 class Lotacao(Base):
     __tablename__ = "lotacao"
     __table_args__ = (
-        UniqueConstraint("professor_id", "turma_id", "disciplina_id", "ano_letivo",
-                         name="uq_lotacao"),
+        UniqueConstraint(
+            "professor_id", "turma_id", "disciplina_id", "ano_letivo",
+            name="uq_lotacao",
+        ),
     )
+
     id            = Column(Integer, primary_key=True, autoincrement=True)
-    escola_id     = Column(Integer, ForeignKey("escola.id",      ondelete="CASCADE"), nullable=False)
-    professor_id  = Column(Integer, ForeignKey("professor.id",   ondelete="CASCADE"), nullable=False)
-    turma_id      = Column(Integer, ForeignKey("turma.id",       ondelete="CASCADE"), nullable=False)
-    disciplina_id = Column(Integer, ForeignKey("disciplina.id",  ondelete="CASCADE"), nullable=False)
+    escola_id     = Column(Integer, ForeignKey("escola.id",     ondelete="CASCADE"), nullable=False)
+    professor_id  = Column(Integer, ForeignKey("professor.id",  ondelete="CASCADE"), nullable=False)
+    turma_id      = Column(Integer, ForeignKey("turma.id",      ondelete="CASCADE"), nullable=False)
+    disciplina_id = Column(Integer, ForeignKey("disciplina.id", ondelete="CASCADE"), nullable=False)
     aulas_semana  = Column(Integer, nullable=False)
     ano_letivo    = Column(Integer, nullable=False)
     ativo         = Column(Boolean, default=True)
 
-    escola      = relationship("Escola",     back_populates="lotacoes"   if hasattr(Escola, "lotacoes") else [])
-    professor   = relationship("Professor",  back_populates="lotacoes")
-    turma       = relationship("Turma",      back_populates="lotacoes")
-    disciplina  = relationship("Disciplina", back_populates="lotacoes")
-    slots       = relationship("SlotAlocado", back_populates="lotacao", cascade="all, delete")
+    escola     = relationship("Escola",     back_populates="lotacoes")
+    professor  = relationship("Professor",  back_populates="lotacoes")
+    turma      = relationship("Turma",      back_populates="lotacoes")
+    disciplina = relationship("Disciplina", back_populates="lotacoes")
+    slots      = relationship("SlotAlocado", back_populates="lotacao", cascade="all, delete")
 
 
 class ConfigGrid(Base):
@@ -117,6 +129,7 @@ class ConfigGrid(Base):
     __table_args__ = (
         UniqueConstraint("escola_id", "turno", "ano_letivo", name="uq_config"),
     )
+
     id                   = Column(Integer, primary_key=True, autoincrement=True)
     escola_id            = Column(Integer, ForeignKey("escola.id", ondelete="CASCADE"), nullable=False)
     turno                = Column(String(20), nullable=False)
@@ -134,20 +147,22 @@ class ConfigGrid(Base):
 
 class RestricaoHorario(Base):
     __tablename__ = "restricao_horario"
-    id        = Column(Integer, primary_key=True, autoincrement=True)
-    escola_id = Column(Integer, ForeignKey("escola.id", ondelete="CASCADE"), nullable=False)
-    tipo      = Column(String(60), nullable=False)
+
+    id         = Column(Integer, primary_key=True, autoincrement=True)
+    escola_id  = Column(Integer, ForeignKey("escola.id", ondelete="CASCADE"), nullable=False)
+    tipo       = Column(String(60), nullable=False)
     parametros = Column(Text, default="{}")
-    hard      = Column(Boolean, default=True)
-    peso      = Column(Integer, default=1)
-    ativo     = Column(Boolean, default=True)
-    descricao = Column(Text)
+    hard       = Column(Boolean, default=True)
+    peso       = Column(Integer, default=1)
+    ativo      = Column(Boolean, default=True)
+    descricao  = Column(Text)
 
     escola = relationship("Escola", back_populates="restricoes")
 
 
 class Horario(Base):
     __tablename__ = "horario"
+
     id               = Column(Integer, primary_key=True, autoincrement=True)
     escola_id        = Column(Integer, ForeignKey("escola.id",      ondelete="CASCADE"), nullable=False)
     config_grid_id   = Column(Integer, ForeignKey("config_grid.id"), nullable=False)
@@ -158,15 +173,19 @@ class Horario(Base):
     gerado_em        = Column(DateTime, default=func.now())
     publicado_em     = Column(DateTime)
 
-    config_grid = relationship("ConfigGrid", back_populates="horarios")
+    config_grid = relationship("ConfigGrid",  back_populates="horarios")
     slots       = relationship("SlotAlocado", back_populates="horario", cascade="all, delete")
 
 
 class SlotAlocado(Base):
     __tablename__ = "slot_alocado"
     __table_args__ = (
-        UniqueConstraint("horario_id", "lotacao_id", "dia_semana", "tempo_ordem", name="uq_slot"),
+        UniqueConstraint(
+            "horario_id", "lotacao_id", "dia_semana", "tempo_ordem",
+            name="uq_slot",
+        ),
     )
+
     id             = Column(Integer, primary_key=True, autoincrement=True)
     horario_id     = Column(Integer, ForeignKey("horario.id",  ondelete="CASCADE"), nullable=False)
     lotacao_id     = Column(Integer, ForeignKey("lotacao.id"), nullable=False)

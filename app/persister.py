@@ -1,110 +1,131 @@
-# ═══════════════════════════════════════════════════════════
-# persister.py — Salva o resultado do solver no banco
-# ═══════════════════════════════════════════════════════════
+import time
+from ortools.sat.python import cp_model
 
-def salvar_horario(
-    db: Session,
-    escola_id: int,
-    ano_letivo: int,
+from app.schemas import LotacaoData, ConfigData
+
+
+def executar_solver(
+    lotacoes: list,
     config: ConfigData,
-    resultado: dict,
-) -> Horario:
+    timeout_segundos: float = 60.0,
+    num_workers: int = 4,
+) -> dict:
     """
-    Persiste o horário gerado pelo solver no banco de dados.
-    Cria um registro em `horario` e N registros em `slot_alocado`.
+    Executa o solver CP-SAT.
+    Retorna dict com status, penalidade, tempo e slots alocados.
     """
-    from decimal import Decimal
+    model  = cp_model.CpModel()
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = timeout_segundos
+    solver.parameters.num_search_workers  = num_workers
 
-    # Cria o cabeçalho do horário
-    horario_obj = Horario(
-        escola_id=escola_id,
-        config_grid_id=config.config_id,
-        ano_letivo=ano_letivo,
-        status=resultado["status"],
-        penalidade_total=(
-            Decimal(str(resultado["penalidade_total"]))
-            if resultado["penalidade_total"] is not None else None
-        ),
-        tempo_solver_seg=(
-            Decimal(str(resultado["tempo_solver_seg"]))
-        ),
-    )
-    db.add(horario_obj)
-    db.flush()  # obtém o ID sem fazer commit ainda
+    DIAS   = config.dias
+    TEMPOS = list(range(config.num_tempos_dia))
+    SLOTS  = [(d, t) for d in DIAS for t in TEMPOS]
 
-    # Insere os slots em lote
-    slots_orm = [
-        SlotAlocado(
-            horario_id=horario_obj.id,
-            lotacao_id=slot["lotacao_id"],
-            dia_semana=slot["dia_semana"],
-            tempo_ordem=slot["tempo_ordem"],
-            editado_manual=False,
+    # ── Variáveis booleanas: aula[lotacao_id, dia, tempo] ∈ {0,1} ──
+    aula = {}
+    for lot in lotacoes:
+        for (dia, tempo) in SLOTS:
+            aula[(lot.lotacao_id, dia, tempo)] = model.NewBoolVar(
+                f"a_{lot.lotacao_id}_{dia}_{tempo}"
+            )
+
+    # ── HC1: Total de aulas por lotação na semana ─────────────────
+    for lot in lotacoes:
+        model.Add(
+            sum(aula[(lot.lotacao_id, dia, tempo)] for (dia, tempo) in SLOTS)
+            == lot.aulas_semana
         )
-        for slot in resultado["slots"]
-    ]
-    db.bulk_save_objects(slots_orm)
-    db.commit()
-    db.refresh(horario_obj)
 
-    print(f"✅ Horário #{horario_obj.id} salvo — "
-          f"{len(slots_orm)} slots | status: {horario_obj.status}")
-    return horario_obj
+    # ── HC2: Professor não leciona em 2 turmas ao mesmo tempo ─────
+    prof_ids = list({l.professor_id for l in lotacoes})
+    for pid in prof_ids:
+        lotes_prof = [l for l in lotacoes if l.professor_id == pid]
+        for (dia, tempo) in SLOTS:
+            model.Add(
+                sum(aula[(l.lotacao_id, dia, tempo)] for l in lotes_prof) <= 1
+            )
 
+    # ── HC3: Turma não tem 2 disciplinas no mesmo slot ────────────
+    turma_ids = list({l.turma_id for l in lotacoes})
+    for tid in turma_ids:
+        lotes_turma = [l for l in lotacoes if l.turma_id == tid]
+        for (dia, tempo) in SLOTS:
+            model.Add(
+                sum(aula[(l.lotacao_id, dia, tempo)] for l in lotes_turma) <= 1
+            )
 
-# ═══════════════════════════════════════════════════════════
-# PONTO DE ENTRADA — orquestra tudo
-# ═══════════════════════════════════════════════════════════
+    # ── HC4: Máximo de aulas da mesma disciplina por dia/turma ────
+    for lot in lotacoes:
+        for dia in DIAS:
+            model.Add(
+                sum(aula[(lot.lotacao_id, dia, t)] for t in TEMPOS)
+                <= config.max_aulas_disc_dia
+            )
 
-def gerar_horario(
-    escola_id:  int,
-    ano_letivo: int,
-    turno:      str = "manha",
-    timeout:    float = 60.0,
-):
-    """
-    Função principal: carrega → resolve → persiste.
-    Pode ser chamada diretamente ou por um worker Celery.
-    """
-    db = SessionLocal()
-    try:
-        print(f"📥 Carregando dados: escola={escola_id} "
-              f"ano={ano_letivo} turno={turno}")
-        lotacoes, config = carregar_dados_solver(db, escola_id, ano_letivo, turno)
-        print(f"   {len(lotacoes)} lotações carregadas | "
-              f"{len(config.dias)} dias × {config.num_tempos_dia} tempos")
+    # ── HC5: Máximo de tempos consecutivos da mesma disciplina ────
+    janela = config.max_consec_mesma + 1
+    for lot in lotacoes:
+        for dia in DIAS:
+            for t in range(len(TEMPOS) - config.max_consec_mesma):
+                model.Add(
+                    sum(aula[(lot.lotacao_id, dia, t + k)] for k in range(janela))
+                    <= config.max_consec_mesma
+                )
 
-        print("🧠 Executando solver OR-Tools...")
-        resultado = executar_solver(lotacoes, config, timeout_segundos=timeout)
-        print(f"   Status: {resultado['status']} | "
-              f"Penalidade: {resultado['penalidade_total']} | "
-              f"Tempo: {resultado['tempo_solver_seg']}s")
+    # ── HC6: Respeitar disponibilidade dos professores ────────────
+    for lot in lotacoes:
+        for (dia, tempo) in SLOTS:
+            if not config.disponibilidade.get((lot.professor_id, dia, tempo), True):
+                model.Add(aula[(lot.lotacao_id, dia, tempo)] == 0)
 
-        if resultado["status"] == "sem_solucao":
-            print("❌ Solver não encontrou solução. Verifique as restrições.")
-            return None
+    # ── Soft constraints (penalidades) ────────────────────────────
+    penalidades = []
+    for sc in config.restricoes_soft:
+        if sc["tipo"] == "DISC_PRIORIDADE_CEDO":
+            discs_cod    = sc["params"].get("disciplinas", [])
+            tempos_ruins = sc["params"].get("tempos_ruins", [len(TEMPOS) - 1, len(TEMPOS) - 2])
+            peso         = sc["peso"]
+            for lot in lotacoes:
+                if lot.disciplina_cod in discs_cod:
+                    for dia in DIAS:
+                        for t in tempos_ruins:
+                            if t < len(TEMPOS):
+                                pen = model.NewBoolVar(f"pen_{lot.lotacao_id}_{dia}_{t}")
+                                model.Add(pen == aula[(lot.lotacao_id, dia, t)])
+                                penalidades.append(pen * peso)
 
-        print("💾 Salvando no banco...")
-        horario = salvar_horario(db, escola_id, ano_letivo, config, resultado)
-        return horario.id
+    model.Minimize(sum(penalidades) if penalidades else 0)
 
-    except Exception as e:
-        db.rollback()
-        print(f"❌ Erro: {e}")
-        raise
-    finally:
-        db.close()
+    # ── Resolver ──────────────────────────────────────────────────
+    t0      = time.time()
+    status  = solver.Solve(model)
+    elapsed = time.time() - t0
 
+    STATUS_MAP = {
+        cp_model.OPTIMAL:    "otimo",
+        cp_model.FEASIBLE:   "viavel",
+        cp_model.INFEASIBLE: "sem_solucao",
+        cp_model.UNKNOWN:    "sem_solucao",
+    }
 
-# ── Exemplo de uso direto ────────────────────────────────
-if __name__ == "__main__":
-    # Cria as tabelas se não existirem (apenas para dev/teste)
-    Base.metadata.create_all(bind=engine)
+    resultado = {
+        "status":           STATUS_MAP.get(status, "sem_solucao"),
+        "penalidade_total": float(solver.ObjectiveValue())
+                            if status in (cp_model.OPTIMAL, cp_model.FEASIBLE) else None,
+        "tempo_solver_seg": round(elapsed, 3),
+        "slots":            [],
+    }
 
-    horario_id = gerar_horario(
-        escola_id=1,
-        ano_letivo=2026,
-        turno="manha",
-        timeout=60.0,
-    )
-    print(f"\n🎉 Horário gerado com ID: {horario_id}")
+    if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        for lot in lotacoes:
+            for (dia, tempo) in SLOTS:
+                if solver.Value(aula[(lot.lotacao_id, dia, tempo)]) == 1:
+                    resultado["slots"].append({
+                        "lotacao_id":  lot.lotacao_id,
+                        "dia_semana":  dia,
+                        "tempo_ordem": tempo,
+                    })
+
+    return resultado

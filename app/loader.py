@@ -1,36 +1,43 @@
-# ═══════════════════════════════════════════════════════════
-# loader.py — Carrega dados do DB e monta as dataclasses
-# ═══════════════════════════════════════════════════════════
 import json
 from sqlalchemy.orm import Session
+
+from app.models import (
+    ConfigGrid,
+    Professor,
+    DisponibilidadeProfessor,
+    RestricaoHorario,
+    Lotacao,
+    Turma,
+    Disciplina,
+)
+from app.schemas import LotacaoData, ConfigData
+
 
 def carregar_dados_solver(
     db: Session,
     escola_id: int,
     ano_letivo: int,
-    turno: str
-) -> tuple[list[LotacaoData], ConfigData]:
+    turno: str,
+) -> tuple:
     """
-    Consulta o banco e retorna os dados prontos para o solver.
-    Retorna (lotacoes, config).
+    Consulta o banco e retorna (lotacoes, config) prontos para o solver.
     """
 
-    # ── 1. Config da grade ────────────────────────────────
+    # ── 1. Config da grade ────────────────────────────────────
     config_orm = (
         db.query(ConfigGrid)
-        .filter_by(escola_id=escola_id, ano_letivo=ano_letivo,
-                   turno=turno, ativo=True)
+        .filter_by(escola_id=escola_id, ano_letivo=ano_letivo, turno=turno, ativo=True)
         .first()
     )
     if not config_orm:
-        raise ValueError(f"ConfigGrid não encontrada para escola={escola_id} "
-                         f"ano={ano_letivo} turno={turno}")
+        raise ValueError(
+            f"ConfigGrid não encontrada: escola={escola_id} ano={ano_letivo} turno={turno}"
+        )
 
-    dias = [int(d) for d in config_orm.dias_letivos.split(",")]
+    dias   = [int(d) for d in config_orm.dias_letivos.split(",")]
     tempos = list(range(config_orm.num_tempos_dia))
 
-    # ── 2. Disponibilidade dos professores ────────────────
-    # Carrega todos os professores ativos da escola
+    # ── 2. Disponibilidade dos professores ────────────────────
     professores = (
         db.query(Professor)
         .filter_by(escola_id=escola_id, ativo=True)
@@ -38,7 +45,7 @@ def carregar_dados_solver(
     )
     prof_ids = [p.id for p in professores]
 
-    # Monta dict de disponibilidade — padrão: todos disponíveis
+    # Padrão: todos disponíveis
     disponib = {
         (pid, dia, tempo): True
         for pid in prof_ids
@@ -46,26 +53,26 @@ def carregar_dados_solver(
         for tempo in tempos
     }
 
-    # Sobrescreve com os registros do banco
-    registros_disp = (
+    # Sobrescreve com registros do banco
+    registros = (
         db.query(DisponibilidadeProfessor)
         .filter(DisponibilidadeProfessor.professor_id.in_(prof_ids))
         .all()
     )
-    for reg in registros_disp:
-        key = (reg.professor_id, reg.dia_semana, reg.tempo_ordem)
+    for r in registros:
+        key = (r.professor_id, r.dia_semana, r.tempo_ordem)
         if key in disponib:
-            disponib[key] = bool(reg.disponivel)
+            disponib[key] = bool(r.disponivel)
 
-    # ── 3. Restrições configuradas no banco ───────────────
+    # ── 3. Restrições configuradas no banco ───────────────────
     restricoes_orm = (
         db.query(RestricaoHorario)
         .filter_by(escola_id=escola_id, ativo=True)
         .all()
     )
 
-    max_aulas_dia = 2   # padrão
-    max_consec    = 2   # padrão
+    max_aulas_dia   = 2
+    max_consec      = 2
     restricoes_soft = []
 
     for r in restricoes_orm:
@@ -76,9 +83,9 @@ def carregar_dados_solver(
             max_consec = params.get("max_consecutivos", 2)
         elif not r.hard:
             restricoes_soft.append({
-                "tipo": r.tipo,
+                "tipo":   r.tipo,
                 "params": params,
-                "peso": r.peso
+                "peso":   r.peso,
             })
 
     config = ConfigData(
@@ -91,7 +98,7 @@ def carregar_dados_solver(
         restricoes_soft=restricoes_soft,
     )
 
-    # ── 4. Lotações ───────────────────────────────────────
+    # ── 4. Lotações ───────────────────────────────────────────
     lotacoes_orm = (
         db.query(Lotacao)
         .join(Turma,      Lotacao.turma_id      == Turma.id)
@@ -108,6 +115,9 @@ def carregar_dados_solver(
         .all()
     )
 
+    if not lotacoes_orm:
+        raise ValueError("Nenhuma lotação ativa encontrada para os filtros fornecidos.")
+
     lotacoes = [
         LotacaoData(
             lotacao_id=l.id,
@@ -121,8 +131,5 @@ def carregar_dados_solver(
         )
         for l in lotacoes_orm
     ]
-
-    if not lotacoes:
-        raise ValueError("Nenhuma lotação ativa encontrada para os filtros fornecidos.")
 
     return lotacoes, config
