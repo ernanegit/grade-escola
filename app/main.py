@@ -1,6 +1,7 @@
 from fastapi import FastAPI, Depends, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 
 from app.database import Base, engine, get_db
 from app.models import (
@@ -45,11 +46,15 @@ app.add_middleware(
 
 @app.post("/escolas/", response_model=EscolaOut, status_code=201, tags=["Escolas"])
 def criar_escola(payload: EscolaCreate, db: Session = Depends(get_db)):
-    escola = Escola(**payload.model_dump())
-    db.add(escola)
-    db.commit()
-    db.refresh(escola)
-    return escola
+    try:
+        escola = Escola(**payload.model_dump())
+        db.add(escola)
+        db.commit()
+        db.refresh(escola)
+        return escola
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="CNPJ já cadastrado.")
 
 
 @app.get("/escolas/", response_model=list[EscolaOut], tags=["Escolas"])
